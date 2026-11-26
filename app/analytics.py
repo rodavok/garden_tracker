@@ -31,24 +31,43 @@ def overview() -> Dict[str, Any]:
             "GROUP BY c.id, season ORDER BY c.name COLLATE NOCASE, season"
         ).fetchall()
     seasons = db.seasons()
+    prices = db.price_map()
     crops: Dict[int, Dict[str, Any]] = {}
-    season_totals: Dict[str, Dict[str, Any]] = {str(s): {"total_g": 0, "harvests": 0, "crops": 0} for s in seasons}
+    season_totals: Dict[str, Dict[str, Any]] = {
+        str(s): {"total_g": 0, "harvests": 0, "crops": 0, "value": 0.0, "priced_g": 0.0} for s in seasons
+    }
     for r in rows:
         c = crops.setdefault(r["id"], {
             "id": r["id"], "name": r["name"], "color": r["color"], "archived": bool(r["archived"]),
             "by_season": {}, "total_g": 0, "harvests": 0,
         })
+        price = prices.get((r["id"], int(r["season"])))
+        value = _value(r["total_g"], price)
         c["by_season"][r["season"]] = {
             "total_g": r["total_g"], "harvests": r["harvests"], "first": r["first"], "last": r["last"],
+            "price_per_kg": price, "value": value,
         }
         c["total_g"] += r["total_g"]
         c["harvests"] += r["harvests"]
-        st = season_totals.setdefault(r["season"], {"total_g": 0, "harvests": 0, "crops": 0})
+        st = season_totals.setdefault(
+            r["season"], {"total_g": 0, "harvests": 0, "crops": 0, "value": 0.0, "priced_g": 0.0}
+        )
         st["total_g"] += r["total_g"]
         st["harvests"] += r["harvests"]
         st["crops"] += 1
+        if value is not None:
+            st["value"] += value
+            st["priced_g"] += r["total_g"]
+    for st in season_totals.values():
+        st["value"] = round(st["value"], 2)
+        st["priced_g"] = round(st["priced_g"], 1)
     crop_list = sorted(crops.values(), key=lambda c: -c["total_g"])
     return {"seasons": seasons, "crops": crop_list, "season_totals": season_totals}
+
+
+def _value(grams: float, price_per_kg: Optional[float]) -> Optional[float]:
+    """Estimated market value of a weight at an average price per kg (None if unpriced)."""
+    return None if price_per_kg is None else round(grams / 1000 * price_per_kg, 2)
 
 
 def cumulative(crop_id: Optional[int] = None) -> Dict[str, Any]:
@@ -142,8 +161,15 @@ def season(year: int, today: Optional[date] = None) -> Dict[str, Any]:
         c["biggest_g"] = max(c["biggest_g"], h["weight_g"])
         weekly[_week_start(h["date"])][h["crop_id"]] += h["weight_g"]
         dates.add(h["date"])
+    prices = db.price_map()
+    value_total, priced_g = 0.0, 0.0
     for c in by_crop.values():
         c["share"] = (c["total_g"] / total_g) if total_g else 0
+        c["price_per_kg"] = prices.get((c["crop_id"], year))
+        c["value"] = _value(c["total_g"], c["price_per_kg"])
+        if c["value"] is not None:
+            value_total += c["value"]
+            priced_g += c["total_g"]
         c["total_g"] = round(c["total_g"], 1)
     crop_rows = sorted(by_crop.values(), key=lambda c: -c["total_g"])
 
@@ -167,6 +193,14 @@ def season(year: int, today: Optional[date] = None) -> Dict[str, Any]:
         "last_date": max(dates) if dates else None,
         "top_crop": ({"name": crop_rows[0]["name"], "total_g": crop_rows[0]["total_g"]} if crop_rows else None),
         "prev": _prev_season(year, today),
+        # Only crops with a price for this season count; the rest are reported, not guessed.
+        "value": {
+            "total": round(value_total, 2),
+            "priced_crops": sum(1 for c in by_crop.values() if c["value"] is not None),
+            "unpriced_crops": sum(1 for c in by_crop.values() if c["value"] is None),
+            "priced_g": round(priced_g, 1),
+            "unpriced_g": round(total_g - priced_g, 1),
+        },
     }
 
     return {

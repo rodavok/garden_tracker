@@ -125,6 +125,22 @@ class HarvestUpdate(BaseModel):
     notes: Optional[str] = None
 
 
+# ---------- crop prices ----------
+
+class CropPrice(BaseModel):
+    crop_id: int
+    crop_name: str = ""
+    season: int
+    price_per_kg: float
+    notes: str = ""
+    updated_at: Optional[str] = None
+
+
+class CropPriceSet(BaseModel):
+    price_per_kg: float = Field(ge=0)
+    notes: str = ""
+
+
 # ---------- weather ----------
 
 class WeatherDay(BaseModel):
@@ -164,6 +180,7 @@ class Settings(BaseModel):
     weather_enabled: bool = True
     weather_last_fetch: Optional[str] = None
     weather_last_error: str = ""
+    currency: str = "$"
 
 
 class SettingsUpdate(BaseModel):
@@ -172,3 +189,4 @@ class SettingsUpdate(BaseModel):
     location_name: Optional[str] = None
     timezone: Optional[str] = None
     backfill_start: Optional[str] = None
+    currency: Optional[str] = Field(default=None, max_length=8)

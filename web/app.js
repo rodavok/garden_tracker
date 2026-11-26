@@ -51,6 +51,13 @@ function tOut(v) { v = parseFloat(v); if (isNaN(v)) return null; return U.metric
 function fmtP(mm) { if (mm == null) return "—"; return U.metric ? mm.toFixed(1) + " mm" : (mm / 25.4).toFixed(2) + " in"; }
 function pIn(mm) { return mm == null ? "" : (U.metric ? Math.round(mm * 10) / 10 : Math.round(mm / 25.4 * 100) / 100); }
 function pOut(v) { v = parseFloat(v); if (isNaN(v)) return null; return U.metric ? v : v * 25.4; }
+/* Prices are stored per kg; imperial shows per lb. */
+const LB_KG = 0.45359237;
+function unitP() { return U.metric ? "kg" : "lb"; }
+function priceIn(perKg) { return perKg == null ? "" : String(Math.round((U.metric ? perKg : perKg * LB_KG) * 100) / 100); }
+function priceOut(v) { v = parseFloat(v); if (isNaN(v)) return null; return U.metric ? v : v / LB_KG; }
+function fmtMoney(v) { if (v == null) return "—"; return (state.settings.currency || "$") + v.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }); }
+function fmtPrice(perKg) { return perKg == null ? "—" : fmtMoney(U.metric ? perKg : perKg * LB_KG) + "/" + unitP(); }
 function fmtSun(s) { return s == null ? "—" : (s / 3600).toFixed(1) + " h"; }
 function setUnits(metric) {
   U.metric = metric; localStorage.setItem("units", metric ? "metric" : "imperial");
@@ -123,7 +130,7 @@ function openModal({ title, body, submitLabel = "Save", onSubmit, extra = [], da
   $("#m-cancel").onclick = close;
   $("#modal").onclick = e => { if (e.target.id === "modal") close(); };
   if (danger) $("#m-danger").onclick = guard(async () => { if (danger.confirm === false || confirm(danger.confirm || "Are you sure?")) { await danger.run(); close(); } });
-  extra.forEach((x, i) => root.querySelector(`[data-x="${i}"]`).onclick = guard(async () => { await x.run(); close(); }));
+  extra.forEach((x, i) => root.querySelector(`[data-x="${i}"]`).onclick = guard(async () => { await x.run(); if (!x.keepOpen) close(); }));
   $("#mform").onsubmit = guard(async e => { e.preventDefault(); const fd = Object.fromEntries(new FormData(e.target).entries()); await onSubmit(fd, e.target); close(); });
   const first = root.querySelector("input:not([type=hidden]),select,textarea"); if (first) first.focus();
   return close;
@@ -537,7 +544,7 @@ function plantingModal(p, after) {
 async function renderAnalyze() {
   if (!state.seasons.length) { $("#view").innerHTML = `<div class="card"><p class="empty">Log a few harvests and the analysis will appear here.</p></div>`; return; }
   const season = state.season;
-  const [ov, ss, cum, gdd] = await Promise.all([api("/stats/overview"), api("/stats/season/" + season), api("/stats/cumulative" + (state.analyzeCrop ? "?crop_id=" + state.analyzeCrop : "")), api("/stats/gdd")]);
+  const [ov, ss, cum, gdd, prices] = await Promise.all([api("/stats/overview"), api("/stats/season/" + season), api("/stats/cumulative" + (state.analyzeCrop ? "?crop_id=" + state.analyzeCrop : "")), api("/stats/gdd"), api("/prices")]);
   const sm = ss.summary, wx = ss.weather;
   // While a season is in progress, compare with last season up to the same date.
   const pv = sm.prev;
@@ -564,11 +571,12 @@ async function renderAnalyze() {
     <h2>Weekly harvest by crop <span class="sub">${season}</span></h2>
     <div class="chart" id="ch-week"></div>
   </div>
+  ${valueCard(ss, ov, season)}
   <div class="card">
     <h2>Year over year <span class="sub">by crop</span></h2>
     <div class="scrollx"><table class="yoy"><thead><tr><th>Crop</th>${ov.seasons.map(s => `<th class="r">${s}</th>`).join("")}<th class="r">All</th></tr></thead><tbody>
       ${ov.crops.map(c => `<tr><td><span class="cropname"><span class="dot" style="--c:${cropColor(c.color)}"></span>${esc(c.name)}</span></td>
-        ${ov.seasons.map((s, i) => { const v = c.by_season[String(s)]; const pv = i > 0 ? c.by_season[String(ov.seasons[i - 1])] : null; if (!v) return `<td class="r muted">—</td>`; let dl = ""; if (pv && pv.total_g) { const p = (v.total_g - pv.total_g) / pv.total_g * 100; dl = `<span class="delta ${p >= 0 ? "up" : "down"}">${p >= 0 ? "+" : ""}${p.toFixed(0)}%</span>`; } return `<td class="r"><b>${fmtW(v.total_g)}</b><span class="delta">${v.harvests}× · ${fmtD(v.first)}–${fmtD(v.last)}</span>${dl}</td>`; }).join("")}
+        ${ov.seasons.map((s, i) => { const v = c.by_season[String(s)]; const pv = i > 0 ? c.by_season[String(ov.seasons[i - 1])] : null; if (!v) return `<td class="r muted">—</td>`; let dl = ""; if (pv && pv.total_g) { const p = (v.total_g - pv.total_g) / pv.total_g * 100; dl = `<span class="delta ${p >= 0 ? "up" : "down"}">${p >= 0 ? "+" : ""}${p.toFixed(0)}%</span>`; } return `<td class="r"><b>${fmtW(v.total_g)}</b><span class="delta">${v.harvests}× · ${fmtD(v.first)}–${fmtD(v.last)}</span>${v.value != null ? `<span class="delta">≈ ${fmtMoney(v.value)}</span>` : ""}${dl}</td>`; }).join("")}
         <td class="r"><b>${fmtW(c.total_g)}</b></td></tr>`).join("")}
       <tr><td><b>Total</b></td>${ov.seasons.map(s => `<td class="r"><b>${fmtW(ov.season_totals[String(s)]?.total_g || 0)}</b></td>`).join("")}<td class="r"><b>${fmtW(Object.values(ov.season_totals).reduce((a, t) => a + t.total_g, 0))}</b></td></tr>
     </tbody></table></div>
@@ -600,6 +608,7 @@ async function renderAnalyze() {
 
   $("#an-season").onchange = e => { state.season = Number(e.target.value); state.seasonPinned = true; renderAnalyze(); };
   $("#an-crop").onchange = e => { state.analyzeCrop = e.target.value; renderAnalyze(); };
+  $("#an-prices").onclick = () => pricesModal(season, ss, prices, renderAnalyze);
 
   // Cumulative yield: one line per season, x = day of year.
   lineChart($("#ch-cum"), {
@@ -617,6 +626,54 @@ async function renderAnalyze() {
   lineChart($("#ch-gdd"), {
     series: gdd.seasons.map(s => ({ name: String(s.season), color: seasonColor(s.season), points: s.points.map(p => ({ x: p.doy, y: p.cum_gdd, date: p.date })) })),
     yFmt: v => Math.round(v).toLocaleString(), yTip: v => Math.round(v).toLocaleString() + " GDD", xFmt: doyLabel, emptyText: "No weather data yet — set a location in Settings.",
+  });
+}
+
+/* ---------- yield value ---------- */
+function valueCard(ss, ov, season) {
+  const v = ss.summary.value, n = v.priced_crops + v.unpriced_crops;
+  const prev = ov.season_totals[String(season - 1)];
+  const rows = ss.by_crop.map(c => `<tr><td><span class="cropname"><span class="dot" style="--c:${cropColor(c.color)}"></span>${esc(c.name)}</span></td>
+    <td class="r">${fmtW(c.total_g)}</td><td class="r">${c.price_per_kg != null ? fmtPrice(c.price_per_kg) : `<span class="muted">no price</span>`}</td>
+    <td class="r"><b>${c.value != null ? fmtMoney(c.value) : "—"}</b></td></tr>`).join("");
+  return `<div class="card">
+    <h2>Yield value <span class="sub">${season} · at average market prices</span></h2>
+    <div class="pulse"><div class="lead"><div class="v">${n ? fmtMoney(v.total) : "—"}</div>
+      <div class="d muted">${n ? `${v.priced_crops} of ${plural(n, "crop")} priced${v.unpriced_g ? ` · ${fmtW(v.unpriced_g)} unpriced, not counted` : ""}` : "No harvests this season."}</div></div>
+      ${prev && prev.value ? `<div class="mini"><b>${fmtMoney(prev.value)}</b><span>${season - 1} full season</span></div>` : ""}
+      <button class="btn" id="an-prices">Edit ${season} prices</button></div>
+    ${n ? `<div class="scrollx" style="margin-top:12px"><table><thead><tr><th>Crop</th><th class="r">Harvested</th><th class="r">Avg price</th><th class="r">Value</th></tr></thead><tbody>${rows}
+      <tr><td><b>Total</b></td><td class="r">${fmtW(ss.summary.total_g)}</td><td></td><td class="r"><b>${fmtMoney(v.total)}</b></td></tr></tbody></table></div>` : ""}
+  </div>`;
+}
+function pricesModal(season, ss, prices, after) {
+  // Crops harvested this season first, then any other active crop (to price ahead of picking).
+  const harvested = ss.by_crop.map(c => c.crop_id);
+  const ids = [...harvested, ...state.crops.filter(c => !c.archived && !harvested.includes(c.id)).map(c => c.id)];
+  const cur = {}, earlier = {};
+  for (const p of prices) {
+    if (p.season === season) cur[p.crop_id] = p;
+    else if (p.season < season && (!earlier[p.crop_id] || p.season > earlier[p.crop_id].season)) earlier[p.crop_id] = p;
+  }
+  const canFill = ids.some(id => !cur[id] && earlier[id]);
+  const body = `<p class="muted small" style="margin:0 0 8px">Average ${season} market price per ${unitP()}, in ${esc(state.settings.currency || "$")}. Leave blank if you don't know it — that crop is left out of the value instead of guessed.</p>
+    ${ids.map(id => { const c = cropById(id), e = earlier[id]; return `<label class="f"><span class="cropname"><span class="dot" style="--c:${cropColor(c)}"></span>${esc(c?.name || "?")}</span>${harvested.includes(id) ? "" : ` <span class="muted small">· not harvested yet</span>`}</label>
+      <div class="inl"><input type="number" name="p${id}" data-crop="${id}" min="0" step="0.01" inputmode="decimal" value="${cur[id] ? priceIn(cur[id].price_per_kg) : ""}" placeholder="${e ? `${e.season}: ${priceIn(e.price_per_kg)}` : ""}"><span class="unit">/${unitP()}</span></div>`; }).join("") || `<p class="empty">No crops yet.</p>`}`;
+  openModal({
+    title: `Crop prices · ${season}`, body, submitLabel: "Save prices",
+    extra: canFill ? [{ label: "Fill blanks from earlier years", keepOpen: true, run: () => { document.querySelectorAll("#mform input[data-crop]").forEach(i => { const e = earlier[i.dataset.crop]; if (!i.value && e) i.value = priceIn(e.price_per_kg); }); } }] : [],
+    onSubmit: async fd => {
+      let n = 0;
+      for (const id of ids) {
+        const raw = (fd["p" + id] ?? "").trim(), had = cur[id];
+        if (!raw) { if (had) { await jdel(`/prices/${id}/${season}`); n++; } continue; }
+        const perKg = priceOut(raw);
+        if (perKg == null || perKg < 0) throw new Error(`Bad price for ${cropById(id)?.name}: ${raw}`);
+        if (had && Math.abs(had.price_per_kg - perKg) < 1e-6) continue;
+        await jput(`/prices/${id}/${season}`, { price_per_kg: perKg, notes: had?.notes || "" }); n++;
+      }
+      toast(n ? `Saved ${plural(n, "price")}` : "No changes"); await after();
+    },
   });
 }
 
@@ -748,6 +805,8 @@ async function renderSettings() {
     <h2>Data</h2>
     <div class="row"><a class="btn" href="${API}/export.csv" download>Export harvests CSV</a><label class="btn">Import CSV<input type="file" id="s-import" accept=".csv,text/csv" class="hidden"></label></div>
     <p class="muted small">Import takes a CSV with Date, Crop and Weight (g) columns, plus optional Variety and Notes. Exports from this app re-import as-is. Duplicate rows are skipped.</p>
+    <label class="f">Currency symbol for crop prices</label>
+    <div class="inl"><input type="text" id="s-cur" maxlength="8" value="${esc(s.currency || "$")}" style="max-width:120px"><button class="btn" id="s-cur-save" style="flex:0 0 auto">Save</button></div>
     <p class="muted small" style="margin-bottom:0">Database: <code>data/garden.db</code> on the server — see deploy/backup.sh for nightly copies.</p>
   </div></div>
   <div class="card">
@@ -767,6 +826,7 @@ async function renderSettings() {
     if (isNaN(lat) || isNaN(lon)) { toast("Enter latitude and longitude"); return; }
     await jpatch("/settings", { lat, lon, location_name: $("#s-name").value.trim(), ...(pickedTz ? { timezone: pickedTz } : {}) }); toast("Location saved — fetching weather"); await loadBase(); renderSettings();
   });
+  $("#s-cur-save").onclick = guard(async () => { const currency = $("#s-cur").value.trim(); if (!currency) { toast("Enter a symbol, e.g. $, €, £"); return; } await jpatch("/settings", { currency }); toast("Currency saved"); await loadBase(); });
   $("#s-backfill").onclick = guard(async () => { await jpost("/weather/backfill", { start: $("#s-bf").value }); toast("Backfill started"); });
   $("#s-import").onchange = guard(async e => { const f = e.target.files[0]; if (!f) return; const fd = new FormData(); fd.append("file", f); const res = await api("/import/csv", { method: "POST", body: fd }); toast(`Imported ${res.added}, skipped ${res.skipped}`); await loadBase(); renderSettings(); });
   document.querySelectorAll(".crop-row").forEach(row => {

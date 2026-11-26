@@ -37,4 +37,7 @@ WEATHER_REFRESH_HOUR = int(os.environ.get("GARDEN_WEATHER_HOUR", "6"))
 # Set to 0 to disable all outbound weather fetching (manual entry still works).
 WEATHER_ENABLED = os.environ.get("GARDEN_WEATHER", "1") not in ("0", "false", "no")
 
+# First-run currency symbol for crop prices (editable in Settings).
+CURRENCY = os.environ.get("GARDEN_CURRENCY", "$")
+
 DATA_DIR.mkdir(parents=True, exist_ok=True)

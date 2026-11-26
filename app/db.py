@@ -1,6 +1,6 @@
 """SQLite persistence for the Garden Tracker.
 
-Tables: crops, varieties, plantings, harvests, weather, settings. Plain sqlite3
+Tables: crops, varieties, plantings, harvests, weather, crop_prices, settings. Plain sqlite3
 with WAL so the phone and the desktop can hit it at once without fuss.
 """
 from __future__ import annotations
@@ -59,6 +59,14 @@ CREATE TABLE IF NOT EXISTS weather (
     notes       TEXT NOT NULL DEFAULT '',
     fetched_at  TEXT
 );
+CREATE TABLE IF NOT EXISTS crop_prices (           -- average market price, one per crop per season
+    crop_id      INTEGER NOT NULL REFERENCES crops(id) ON DELETE CASCADE,
+    season       INTEGER NOT NULL,
+    price_per_kg REAL NOT NULL,                  -- in the currency set in settings
+    notes        TEXT NOT NULL DEFAULT '',
+    updated_at   TEXT,
+    PRIMARY KEY (crop_id, season)
+);
 CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT
@@ -94,6 +102,7 @@ def init_db() -> None:
             "timezone": config.TIMEZONE,
             "backfill_start": config.BACKFILL_START,
             "backfill_done": "0",
+            "currency": config.CURRENCY,
         }
         for k, v in defaults.items():
             conn.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)", (k, v))
@@ -430,6 +439,53 @@ def seasons() -> List[int]:
             "UNION SELECT DISTINCT CAST(season AS TEXT) FROM plantings ORDER BY y"
         ).fetchall()
     return [int(r["y"]) for r in rows if r["y"]]
+
+
+# ---------- crop prices ----------
+
+def list_prices(season: Optional[int] = None) -> List[Dict[str, Any]]:
+    w, params = ("WHERE p.season = ?", [season]) if season is not None else ("", [])
+    with connect() as conn:
+        rows = conn.execute(
+            "SELECT p.*, c.name AS crop_name FROM crop_prices p JOIN crops c ON c.id = p.crop_id "
+            f"{w} ORDER BY p.season, c.name COLLATE NOCASE", params,
+        ).fetchall()
+    return _rows(rows)
+
+
+def get_price(crop_id: int, season: int) -> Optional[Dict[str, Any]]:
+    with connect() as conn:
+        row = conn.execute(
+            "SELECT p.*, c.name AS crop_name FROM crop_prices p JOIN crops c ON c.id = p.crop_id "
+            "WHERE p.crop_id = ? AND p.season = ?", (crop_id, season),
+        ).fetchone()
+    return dict(row) if row else None
+
+
+def set_price(crop_id: int, season: int, price_per_kg: float, notes: str = "") -> Dict[str, Any]:
+    with connect() as conn:
+        conn.execute(
+            "INSERT INTO crop_prices(crop_id, season, price_per_kg, notes, updated_at) VALUES (?, ?, ?, ?, ?) "
+            "ON CONFLICT(crop_id, season) DO UPDATE SET price_per_kg = excluded.price_per_kg, "
+            "  notes = excluded.notes, updated_at = excluded.updated_at",
+            (crop_id, season, float(price_per_kg), notes or "", now_iso()),
+        )
+        conn.commit()
+    return get_price(crop_id, season)
+
+
+def delete_price(crop_id: int, season: int) -> bool:
+    with connect() as conn:
+        cur = conn.execute("DELETE FROM crop_prices WHERE crop_id = ? AND season = ?", (crop_id, season))
+        conn.commit()
+        return cur.rowcount > 0
+
+
+def price_map() -> Dict[tuple, float]:
+    """{(crop_id, season): price_per_kg} for every recorded price."""
+    with connect() as conn:
+        return {(r["crop_id"], r["season"]): r["price_per_kg"]
+                for r in conn.execute("SELECT crop_id, season, price_per_kg FROM crop_prices")}
 
 
 # ---------- weather ----------

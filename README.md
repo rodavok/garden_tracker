@@ -61,7 +61,11 @@ Settings.
 - **Analyze** — per-season stat tiles, cumulative yield curves by season (all
   crops or one crop), weekly stacked columns by crop, a crop × season YoY table
   with % change, growing degree days by season, frost dates, monthly weather.
-- **Settings** — location search (geocoded), units, backfill, crop colours,
+  **Yield value**: enter each crop's average market price per kg (or per lb)
+  for each year, and the season's harvest gets an estimated value per crop and
+  in total. Prices are typed in by hand; crops without a price for that year
+  are left out of the total and counted as unpriced.
+- **Settings** — location search (geocoded), units, currency symbol, backfill, crop colours,
   archive/rename/delete crops, manage varieties.
 - Metric ⇄ imperial toggle (g/°C/mm vs oz·lb/°F/in). Everything is stored metric.
 - Live updates between devices via server-sent events.
@@ -190,6 +194,7 @@ All optional. For the LXC install they go in `/etc/garden/garden.env` (see
 | `GARDEN_TZ` | `UTC` | replaced by the picked location's time zone |
 | `GARDEN_BACKFILL_START` | Jan 1 last year | how far back the first weather fetch reaches |
 | `GARDEN_WEATHER_HOUR` | `6` | local hour of the daily weather refresh |
+| `GARDEN_CURRENCY` | `$` | first-run currency symbol for crop prices (editable in Settings) |
 | `GARDEN_WEATHER` | `1` | `0` = never contact Open-Meteo (manual weather entry still works) |
 | `GARDEN_DATA`, `GARDEN_DB` | `data/`, `data/garden.db` | store the database elsewhere |
 
@@ -217,12 +222,14 @@ All under `/api`, JSON. Useful ones for scripting:
 | GET | `/harvests/last` | for "repeat last" |
 | GET/POST, PATCH/DELETE | `/plantings`, `/plantings/{id}` | includes computed yield stats |
 | GET/POST, PATCH/DELETE | `/crops`, `/varieties` | |
+| GET | `/prices?season=` | average price per kg, one per crop per season |
+| PUT/DELETE | `/prices/{crop_id}/{season}` | body `{"price_per_kg": 6.5, "notes": ""}` |
 | GET | `/weather?start=&end=` | |
 | PUT/DELETE | `/weather/{date}` | manual override / reset to auto |
 | POST | `/weather/refresh`, `/weather/backfill` | |
 | GET | `/stats/overview`, `/stats/season/{year}`, `/stats/pulse`, `/stats/cumulative?crop_id=`, `/stats/gdd` | `pulse` = "Season so far" card |
 | GET | `/seasons` | years with data |
-| GET/PATCH | `/settings` · GET `/geocode?q=` | location, backfill start, weather status |
+| GET/PATCH | `/settings` · GET `/geocode?q=` | location, backfill start, currency, weather status |
 | POST | `/import/csv` (multipart `file`) · GET `/export.csv` | |
 | GET | `/events` (SSE) · `/health` | |
 

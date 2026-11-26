@@ -21,7 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from . import analytics, config, db, events, importer, weather
 from .config import WEB_DIR, WEATHER_ENABLED
 from .models import (
-    Crop, CropCreate, CropUpdate, Harvest, HarvestCreate, HarvestUpdate,
+    Crop, CropCreate, CropPrice, CropPriceSet, CropUpdate, Harvest, HarvestCreate, HarvestUpdate,
     Planting, PlantingCreate, PlantingUpdate, Settings, SettingsUpdate,
     Variety, VarietyCreate, VarietyUpdate, WeatherDay, WeatherManual, WeatherRange,
 )
@@ -86,6 +86,7 @@ def _settings() -> Settings:
         weather_enabled=WEATHER_ENABLED,
         weather_last_fetch=s.get("weather_last_fetch"),
         weather_last_error=s.get("weather_last_error") or "",
+        currency=s.get("currency") or config.CURRENCY,
     )
 
 
@@ -97,6 +98,10 @@ def get_settings():
 @app.patch("/api/settings", response_model=Settings)
 def update_settings(patch: SettingsUpdate):
     data = patch.model_dump(exclude_unset=True)
+    if "currency" in data:
+        data["currency"] = (data["currency"] or "").strip()
+        if not data["currency"]:
+            data.pop("currency")
     if not data.get("timezone"):
         data.pop("timezone", None)
     else:
@@ -334,6 +339,31 @@ def delete_harvest(harvest_id: int):
     if not db.delete_harvest(harvest_id):
         raise HTTPException(status_code=404, detail="Harvest not found")
     events.publish("harvests", {"id": harvest_id})
+
+
+# ---------- crop prices ----------
+
+@app.get("/api/prices", response_model=list[CropPrice])
+def list_prices(season: Optional[int] = None):
+    return db.list_prices(season)
+
+
+@app.put("/api/prices/{crop_id}/{season}", response_model=CropPrice)
+def set_price(crop_id: int, season: int, payload: CropPriceSet):
+    if not db.get_crop(crop_id):
+        raise HTTPException(status_code=404, detail="Crop not found")
+    if not 1900 <= season <= 2200:
+        raise HTTPException(status_code=400, detail=f"Bad season: {season}")
+    p = db.set_price(crop_id, season, payload.price_per_kg, payload.notes)
+    events.publish("prices", {})
+    return p
+
+
+@app.delete("/api/prices/{crop_id}/{season}", status_code=204)
+def delete_price(crop_id: int, season: int):
+    if not db.delete_price(crop_id, season):
+        raise HTTPException(status_code=404, detail="No price recorded for that crop and season")
+    events.publish("prices", {})
 
 
 # ---------- weather ----------

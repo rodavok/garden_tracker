@@ -241,3 +241,61 @@ def test_static_files_revalidate(client):
     r = client.get("/app.js")
     assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"
     assert client.get("/app.js", headers={"if-none-match": r.headers["etag"]}).status_code == 304
+
+
+# ---------- crop prices & yield value ----------
+
+def test_price_round_trip_and_value(client):
+    t = _harvest(client, weight_g=1500)                      # 1.5 kg tomato, 2025
+    _harvest(client, crop_name="Bean", weight_g=500)         # unpriced
+    tid, bid = t["crop_id"], db.get_or_create_crop("Bean")["id"]
+
+    r = client.put(f"/api/prices/{tid}/2025", json={"price_per_kg": 6.0})
+    assert r.status_code == 200, r.text
+    assert r.json()["price_per_kg"] == 6.0 and r.json()["crop_name"] == "Tomato"
+    # Upsert replaces, doesn't duplicate.
+    client.put(f"/api/prices/{tid}/2025", json={"price_per_kg": 8.0, "notes": "farmers market"})
+    rows = client.get("/api/prices?season=2025").json()
+    assert len(rows) == 1 and rows[0]["price_per_kg"] == 8.0 and rows[0]["notes"] == "farmers market"
+
+    s = client.get("/api/stats/season/2025").json()
+    by = {c["crop_id"]: c for c in s["by_crop"]}
+    assert by[tid]["value"] == 12.0                          # 1.5 kg × 8
+    assert by[bid]["value"] is None and by[bid]["price_per_kg"] is None
+    v = s["summary"]["value"]
+    assert v == {"total": 12.0, "priced_crops": 1, "unpriced_crops": 1, "priced_g": 1500.0, "unpriced_g": 500.0}
+
+    ov = client.get("/api/stats/overview").json()
+    assert ov["season_totals"]["2025"]["value"] == 12.0
+    tom = next(c for c in ov["crops"] if c["id"] == tid)
+    assert tom["by_season"]["2025"]["value"] == 12.0
+
+    # A price for another year doesn't leak into 2025.
+    client.put(f"/api/prices/{bid}/2024", json={"price_per_kg": 10})
+    assert client.get("/api/stats/season/2025").json()["summary"]["value"]["total"] == 12.0
+
+    assert client.delete(f"/api/prices/{tid}/2025").status_code == 204
+    assert client.delete(f"/api/prices/{tid}/2025").status_code == 404
+    assert client.get("/api/stats/season/2025").json()["summary"]["value"]["total"] == 0
+
+
+def test_price_validation(client):
+    t = _harvest(client)
+    assert client.put(f"/api/prices/{t['crop_id']}/2025", json={"price_per_kg": -1}).status_code == 422
+    assert client.put("/api/prices/9999/2025", json={"price_per_kg": 1}).status_code == 404
+    assert client.put(f"/api/prices/{t['crop_id']}/25", json={"price_per_kg": 1}).status_code == 400
+
+
+def test_prices_cascade_on_crop_delete(client):
+    t = _harvest(client)
+    client.put(f"/api/prices/{t['crop_id']}/2025", json={"price_per_kg": 5})
+    assert client.delete(f"/api/crops/{t['crop_id']}").status_code == 204
+    assert client.get("/api/prices").json() == []
+
+
+def test_currency_setting(client):
+    assert client.get("/api/settings").json()["currency"] == "$"
+    r = client.patch("/api/settings", json={"currency": " € "})
+    assert r.status_code == 200 and r.json()["currency"] == "€"
+    # Blank is ignored rather than wiping the symbol.
+    assert client.patch("/api/settings", json={"currency": ""}).json()["currency"] == "€"
