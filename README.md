@@ -177,11 +177,49 @@ docker run -d --name garden --restart unless-stopped -p 8000:8000 \
 4. Open the app, pick your location when it asks, and let the weather
    backfill run.
 
-Updating later:
+### Logging in and running commands
+
+There are two users in the container:
+
+- **root** is the only account you log in as, either at the Proxmox console or
+  with `pct enter <CTID>` from the Proxmox host.
+- **garden** runs the service and owns everything in `/opt/garden`. It has no
+  password and a `nologin` shell on purpose, so it can't be logged in to.
+
+Log in as root, then run anything that touches `/opt/garden` as garden with
+`runuser -u garden -- <command>`. Running git, pip or the backup script as
+plain root leaves root-owned files the service can't write. Git also refuses
+with "detected dubious ownership". Don't add the `safe.directory` exception it
+suggests; use `runuser` instead. For an interactive shell as garden, run
+`runuser -u garden -s /bin/bash`.
+
+### Updating
+
+As root in the container:
 
 ```bash
-cd /opt/garden && git pull && venv/bin/pip install -r requirements.txt && systemctl restart garden
+cd /opt/garden
+runuser -u garden -- deploy/backup.sh
+runuser -u garden -- git pull --ff-only
+runuser -u garden -- venv/bin/pip install -r requirements.txt
+systemctl restart garden && systemctl status garden --no-pager
 ```
+
+For a private repo, garden needs its own way in: an SSH deploy key in
+`/home/garden/.ssh`, or, over HTTPS, a GitHub username and a personal access
+token (not your password).
+
+If `git pull` says the branches have diverged, the history on GitHub was
+rewritten. Check that `runuser -u garden -- git status --short` prints nothing,
+so there are no local edits to lose, then make the checkout match GitHub. The
+database and backups are in `.gitignore` and aren't touched:
+
+```bash
+runuser -u garden -- git fetch && runuser -u garden -- git reset --hard origin/master
+```
+
+If root already ran git or pip in there, hand the files back with
+`chown -R garden:garden /opt/garden`.
 
 ### Configuration
 
@@ -208,8 +246,15 @@ online-backup API and prunes all but the newest `GARDEN_BACKUP_KEEP` (default
 15 3 * * * GARDEN_BACKUP_DIR=/mnt/backups/garden /opt/garden/deploy/backup.sh
 ```
 
-(`crontab -u garden -e`). Restoring is `gunzip -c garden-….db.gz > data/garden.db`
-with the service stopped.
+(`crontab -u garden -e`). Run it by hand with
+`runuser -u garden -- /opt/garden/deploy/backup.sh`. To restore, as root:
+
+```bash
+systemctl stop garden
+cd /opt/garden && rm -f data/garden.db-wal data/garden.db-shm
+gunzip -c data/backups/garden-….db.gz | runuser -u garden -- tee data/garden.db > /dev/null
+systemctl start garden
+```
 
 ## API
 
