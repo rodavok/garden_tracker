@@ -7,3 +7,6 @@ data/garden.db-wal
 data/garden.db-shm
 data/backups/
 .claude/
+android/keystore/
+android/dist/
+android/build/
